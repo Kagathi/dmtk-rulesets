@@ -12,6 +12,10 @@
  *     either way its id/version match the entry (and the file name);
  *   - the §4.2 license gate: any reference card carrying rule TEXT (a non-empty
  *     `body`), or any monster, requires a license.json in that .dmtk;
+ *   - nothing marked Personal use — neither the entry's license nor the package's license.json
+ *     (a book a DM bought stays on their machine; the app's own export refuses it too);
+ *   - a package using a creature or item key an older app doesn't know says so in its
+ *     `minAppVersion` (those schemas are strict: an older app refuses the WHOLE package);
  *   - a CHANGELOG.md section exists for the version.
  *
  * The DEEP schema validation (formulas compile, refs resolve, no cycles) is the
@@ -25,6 +29,7 @@ import { join, dirname } from 'node:path';
 import { unzipSync, strFromU8 } from 'fflate';
 import {
   WORLD_FILE_RE,
+  PERSONAL_USE_ID,
   WORLD_GENRES,
   entryFromManifest,
   imageType,
@@ -37,6 +42,28 @@ const fail = (m) => errors.push(m);
 
 const FILE_RE = /^(rulesets|content)\/([a-z0-9][a-z0-9.\-_]*)\/\2-([a-z0-9][a-z0-9.\-_]*)\.dmtk$/i;
 
+/**
+ * Keys added to the STRICT content schemas after the first content package shipped, and the app
+ * version that first reads each. An app older than that refuses the whole package, so a package
+ * using one must say `minAppVersion` at least that — the index is what stops an older app
+ * offering it. Add a row whenever `contentMonsterSchema` or `catalogItemSchema` gains a key.
+ */
+const KEYS_NEED_APP = {
+  monsters: { kind: '1.0.0', source: '1.1.0' },
+  items: { price: '1.1.0' },
+};
+
+/** Numeric x.y.z compare (a pre-release suffix is ignored): <0, 0, >0. */
+function compareVersions(a, b) {
+  const pa = String(a).split('-')[0].split('.').map(Number);
+  const pb = String(b).split('-')[0].split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
 function readJson(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
@@ -48,6 +75,8 @@ function validateEntry(entry) {
   if (entry.kind !== 'ruleset' && entry.kind !== 'extension' && entry.kind !== 'content')
     fail(`entry "${entry.id}" has invalid kind "${entry.kind}"`);
   if (!entry.license?.id) fail(`entry "${entry.id}" needs license.id`);
+  else if (entry.license.id === PERSONAL_USE_ID)
+    fail(`entry "${entry.id}" is marked Personal use — it can't be published`);
   const m = FILE_RE.exec(entry.file ?? '');
   if (!m) {
     fail(
@@ -155,6 +184,19 @@ function validateDmtk(abs, entry) {
   // item needs a license.json in the .dmtk. An items table IS the book's rules text —
   // its damage dice and costs are the part someone wrote and owns.
   const hasLicense = names.includes('license.json');
+  // Personal use (the seat's default road): installable on the DM's own machine, never published.
+  if (hasLicense) {
+    let license = null;
+    try {
+      license = JSON.parse(strFromU8(files['license.json']));
+    } catch {
+      fail(`entry "${entry.id}" license.json is not valid JSON`);
+    }
+    if (license?.id === PERSONAL_USE_ID)
+      fail(
+        `entry "${entry.id}" license.json is Personal use — a book a DM bought can't be published`
+      );
+  }
   const hasMonsters = names.some((n) => n.startsWith('monsters/'));
   if (hasMonsters && !hasLicense) {
     fail(`entry "${entry.id}" carries monsters but the .dmtk has no license.json`);
@@ -181,6 +223,31 @@ function validateDmtk(abs, entry) {
       fail(`entry "${entry.id}" ${name} targets nothing — it would land nowhere`);
     }
   }
+  // Newer keys need a newer app (KEYS_NEED_APP): the highest one used, against minAppVersion.
+  let needs = null;
+  for (const name of names) {
+    const lane = name.startsWith('monsters/')
+      ? 'monsters'
+      : name.startsWith('items/')
+        ? 'items'
+        : null;
+    if (!lane) continue;
+    let row;
+    try {
+      row = JSON.parse(strFromU8(files[name]));
+    } catch {
+      continue; // reported above for items; a monster's parse is the app's to refuse
+    }
+    for (const [key, version] of Object.entries(KEYS_NEED_APP[lane])) {
+      if (row?.[key] === undefined) continue;
+      if (!needs || compareVersions(version, needs.version) > 0) needs = { key, version, name };
+    }
+  }
+  if (needs && (!entry.minAppVersion || compareVersions(entry.minAppVersion, needs.version) < 0))
+    fail(
+      `entry "${entry.id}" uses "${needs.key}" (${needs.name}), which app ${needs.version} first reads — set minAppVersion to ${needs.version} or later (it says ${entry.minAppVersion ?? 'nothing'})`
+    );
+
   for (const name of names) {
     if (!name.startsWith('reference/')) continue;
     let pack;

@@ -25,6 +25,12 @@ export const WORLD_MAX_BYTES = 25 * 1024 * 1024;
 export const WORLD_FILE_RE =
   /^worlds\/([a-z0-9][a-z0-9.\-_]*)\/\1-([a-z0-9][a-z0-9.\-_]*)\.dmtkworld$/i;
 
+/**
+ * The license id the app gives content a DM owns but may not share (`PERSONAL_USE_LICENSE_ID` in
+ * `@dmtk/shared`). The registry refuses it everywhere: a world's rows, a ruleset, a content package.
+ */
+export const PERSONAL_USE_ID = 'personal-use';
+
 export const worldFilePath = (id, version) => `worlds/${id}/${id}-${version}.dmtkworld`;
 
 /** What an image is, by its bytes — the only media a registry world may carry. */
@@ -75,7 +81,7 @@ export function readWorldFile(bytes) {
   for (const table of ['items.json', 'monsters.json']) {
     const rows = json(table) ?? [];
     for (const r of Array.isArray(rows) ? rows : []) {
-      if (r?.licenseJson?.id === 'personal-use')
+      if (r?.licenseJson?.id === PERSONAL_USE_ID)
         problems.push(`${table} carries "${r.name}", marked Personal use — it can't be published`);
     }
   }
