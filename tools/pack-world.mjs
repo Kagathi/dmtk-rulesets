@@ -6,19 +6,36 @@
  *        [--official] [--cover cover.webp --cover-credit "Kagathi"]
  *        [--changelog "The first edition: Eastdale and its districts…"]
  *
+ *   node tools/pack-world.mjs --backfill-file-bytes
+ *
  * Takes a world the app exported (World settings → Export world file…) and:
  *   1. checks it as a registry world (`world-rules.mjs`: size, images only, license, genre, nothing
  *      marked Personal use) — and refuses, saying why, if it isn't one;
  *   2. copies it to its immutable address, `worlds/<id>/<id>-<version>.dmtkworld` — refusing to
  *      overwrite a version that's already published (a new edition is a new version);
  *   3. writes the INDEX ENTRY into `worlds.json` FROM THE FILE'S OWN MANIFEST — never by hand, so
- *      the card can't say something the file doesn't;
+ *      the card can't say something the file doesn't — plus `fileBytes`, the download's size, from
+ *      the file it has just copied (the manifest can't hold it: it sits inside the file it would
+ *      measure);
  *   4. adds the version's section to `worlds/<id>/CHANGELOG.md`.
+ *
+ * `--backfill-file-bytes` (app 1.1.0 — starter-world.md, "The size on the card is the DOWNLOAD's")
+ * gives every entry published before `fileBytes` existed its download size, read from its file on
+ * disk. It writes that ONE field into those entries and touches nothing else — no other field, no
+ * other entry, no file under worlds/ (a published version is immutable). An entry that already has
+ * the field is left as it is; `validate.mjs` says if one is wrong.
  *
  * Versioning rule (AUTHORING.md): patch = prose fixes · minor = new content · major = restructuring.
  * Then run `node tools/validate.mjs`. Nothing here pushes.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { entryFromManifest, imageType, readWorldFile, worldFilePath } from './world-rules.mjs';
 
@@ -33,6 +50,51 @@ const die = (m) => {
   process.exit(1);
 };
 
+const ROOT = process.cwd();
+const indexPath = join(ROOT, 'worlds.json');
+
+/** An entry with `fileBytes` placed right after `sizeBytes` (its sibling), every other key in place. */
+function withFileBytes(entry, fileBytes) {
+  const out = {};
+  for (const [k, v] of Object.entries(entry)) {
+    if (k === 'fileBytes') continue;
+    out[k] = v;
+    if (k === 'sizeBytes') out.fileBytes = fileBytes;
+  }
+  if (!('fileBytes' in out)) out.fileBytes = fileBytes;
+  return out;
+}
+
+if (has('backfill-file-bytes')) {
+  if (!existsSync(indexPath))
+    die('no worlds.json here — run this from the root of the registry repo');
+  const index = JSON.parse(readFileSync(indexPath, 'utf8'));
+  const missing = [];
+  const filled = [];
+  index.entries = index.entries.map((entry) => {
+    if (entry.fileBytes != null) return entry;
+    const abs = join(ROOT, entry.file ?? '');
+    if (!entry.file || !existsSync(abs)) {
+      missing.push(`${entry.id}@${entry.version} (${entry.file ?? 'no file'})`);
+      return entry;
+    }
+    const fileBytes = statSync(abs).size;
+    filled.push(`${entry.id}@${entry.version}: ${fileBytes} bytes`);
+    return withFileBytes(entry, fileBytes);
+  });
+  // All or nothing: an entry whose file isn't here can't be measured, so nothing is written.
+  if (missing.length) die(`can't measure, so nothing was written:\n  - ${missing.join('\n  - ')}`);
+  if (!filled.length) {
+    console.log('✓ every world entry already has fileBytes — nothing to do');
+    process.exit(0);
+  }
+  writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
+  console.log(`✓ wrote fileBytes into ${filled.length} entr${filled.length === 1 ? 'y' : 'ies'}:`);
+  for (const f of filled) console.log(`  ${f}`);
+  console.log('  next: node tools/validate.mjs');
+  process.exit(0);
+}
+
 const src = args.find((a) => !a.startsWith('--') && !args[args.indexOf(a) - 1]?.startsWith('--'));
 const id = flag('id');
 const version = flag('version');
@@ -42,7 +104,6 @@ if (!/^[a-z0-9][a-z0-9.\-_]*$/i.test(id) || !/^\d+\.\d+\.\d+$/.test(version))
   die('the id is letters, digits, dots, dashes and underscores; the version is x.y.z');
 if (!existsSync(src)) die(`${src} not found`);
 
-const ROOT = process.cwd();
 const bytes = new Uint8Array(readFileSync(src));
 const { problems, manifest } = readWorldFile(bytes);
 if (problems.length) die(`${src} can't be published:\n  - ${problems.join('\n  - ')}`);
@@ -60,21 +121,27 @@ if (cover) {
   coverRel = rel.replace(/\.dmtkworld$/, '.cover.webp');
 }
 
-const indexPath = join(ROOT, 'worlds.json');
 const index = existsSync(indexPath)
   ? JSON.parse(readFileSync(indexPath, 'utf8'))
   : { formatVersion: 1, entries: [] };
 
-const entry = {
-  id,
-  version,
-  ...entryFromManifest(manifest),
-  dmtk_official: has('official'),
-  file: rel,
-  ...(coverRel ? { hasCover: true, coverCredit: flag('cover-credit') } : {}),
-  changelogExcerpt: flag('changelog') ?? '',
-  updatedAt: Date.now(),
-};
+mkdirSync(dirname(dest), { recursive: true });
+copyFileSync(src, dest);
+if (coverRel) copyFileSync(cover, join(ROOT, coverRel));
+
+const entry = withFileBytes(
+  {
+    id,
+    version,
+    ...entryFromManifest(manifest),
+    dmtk_official: has('official'),
+    file: rel,
+    ...(coverRel ? { hasCover: true, coverCredit: flag('cover-credit') } : {}),
+    changelogExcerpt: flag('changelog') ?? '',
+    updatedAt: Date.now(),
+  },
+  statSync(dest).size // the download, measured from the file now at its address
+);
 const ordered = Object.fromEntries(
   ['id', 'name', 'summary', 'description', 'version']
     .filter((k) => k in entry)
@@ -86,9 +153,6 @@ const ordered = Object.fromEntries(
     )
 );
 
-mkdirSync(dirname(dest), { recursive: true });
-copyFileSync(src, dest);
-if (coverRel) copyFileSync(cover, join(ROOT, coverRel));
 index.entries.push(ordered);
 writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);
 

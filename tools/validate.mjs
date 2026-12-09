@@ -14,8 +14,10 @@
  *     `body`), or any monster, requires a license.json in that .dmtk;
  *   - nothing marked Personal use — neither the entry's license nor the package's license.json
  *     (a book a DM bought stays on their machine; the app's own export refuses it too);
- *   - a package using a creature or item key an older app doesn't know says so in its
- *     `minAppVersion` (those schemas are strict: an older app refuses the WHOLE package);
+ *   - a package using a creature, item or `content.json` key an older app doesn't know (a
+ *     package's `name`, say) says so in its `minAppVersion` (those schemas are strict: an older
+ *     app refuses the WHOLE package);
+ *   - a world entry in `worlds.json` carries `fileBytes`, and it is its file's real length;
  *   - a CHANGELOG.md section exists for the version.
  *
  * The DEEP schema validation (formulas compile, refs resolve, no cycles) is the
@@ -46,12 +48,17 @@ const FILE_RE = /^(rulesets|content)\/([a-z0-9][a-z0-9.\-_]*)\/\2-([a-z0-9][a-z0
  * Keys added to the STRICT content schemas after the first content package shipped, and the app
  * version that first reads each. An app older than that refuses the whole package, so a package
  * using one must say `minAppVersion` at least that — the index is what stops an older app
- * offering it. Add a row whenever `contentMonsterSchema` or `catalogItemSchema` gains a key.
+ * offering it. Add a row whenever `contentMonsterSchema`, `catalogItemSchema` or
+ * `contentManifestSchema` (the package's own `content.json`) gains a key.
  */
 const KEYS_NEED_APP = {
+  manifest: { name: '1.1.0' },
   monsters: { kind: '1.0.0', source: '1.1.0' },
   items: { price: '1.1.0' },
 };
+
+/** The app's cap on a content package's `name` (`contentManifestSchema`). */
+const PACKAGE_NAME_MAX = 80;
 
 /** Numeric x.y.z compare (a pre-release suffix is ignored): <0, 0, >0. */
 function compareVersions(a, b) {
@@ -176,6 +183,14 @@ function validateDmtk(abs, entry) {
     if (!descriptor.profileId) fail(`entry "${entry.id}" content.json has no profileId`);
     if (!descriptor.minProfileVersion)
       fail(`entry "${entry.id}" content.json has no minProfileVersion`);
+    // Its name (v1.1.0, optional) is what lists call it — held to a title's bar: a real string
+    // when present, within the app's cap.
+    if (descriptor.name !== undefined) {
+      if (typeof descriptor.name !== 'string' || !descriptor.name.trim())
+        fail(`entry "${entry.id}" content.json has an empty name — give it one, or leave name out`);
+      else if (descriptor.name.trim().length > PACKAGE_NAME_MAX)
+        fail(`entry "${entry.id}" content.json name is over ${PACKAGE_NAME_MAX} characters`);
+    }
   } else if (!Array.isArray(descriptor.attributes)) {
     fail(`entry "${entry.id}" profile.json has no attributes array`);
   }
@@ -226,11 +241,14 @@ function validateDmtk(abs, entry) {
   // Newer keys need a newer app (KEYS_NEED_APP): the highest one used, against minAppVersion.
   let needs = null;
   for (const name of names) {
-    const lane = name.startsWith('monsters/')
-      ? 'monsters'
-      : name.startsWith('items/')
-        ? 'items'
-        : null;
+    const lane =
+      entry.kind === 'content' && name === 'content.json'
+        ? 'manifest'
+        : name.startsWith('monsters/')
+          ? 'monsters'
+          : name.startsWith('items/')
+            ? 'items'
+            : null;
     if (!lane) continue;
     let row;
     try {
@@ -324,8 +342,22 @@ if (existsSync(worldsPath)) {
       const key = `world ${entry.id}@${entry.version}`;
       if (seen.has(key)) fail(`duplicate ${key}`);
       seen.add(key);
-      for (const field of ['id', 'name', 'version', 'license', 'file', 'contents', 'sizeBytes'])
-        if (entry[field] == null) fail(`${key} is missing "${field}"`);
+      for (const field of [
+        'id',
+        'name',
+        'version',
+        'license',
+        'file',
+        'contents',
+        'sizeBytes',
+        'fileBytes',
+      ])
+        if (entry[field] == null)
+          fail(
+            field === 'fileBytes'
+              ? `${key} is missing "fileBytes" (the download size) — run node tools/pack-world.mjs --backfill-file-bytes`
+              : `${key} is missing "${field}"`
+          );
       if (entry.genre && !WORLD_GENRES.includes(entry.genre))
         fail(`${key} genre "${entry.genre}" isn't one of: ${WORLD_GENRES.join(', ')}`);
       const m = WORLD_FILE_RE.exec(entry.file ?? '');
@@ -340,8 +372,14 @@ if (existsSync(worldsPath)) {
         fail(`${key} file not found: ${entry.file}`);
         continue;
       }
-      const { problems, manifest } = readWorldFile(new Uint8Array(readFileSync(abs)));
+      const fileData = new Uint8Array(readFileSync(abs));
+      const { problems, manifest } = readWorldFile(fileData);
       for (const p of problems) fail(`${key} ${p}`);
+      // The download size (v1.1.0): the index's own field, so it is checked against the file itself.
+      if (entry.fileBytes != null && entry.fileBytes !== fileData.byteLength)
+        fail(
+          `${key} "fileBytes" says ${entry.fileBytes}, but its file is ${fileData.byteLength} bytes — re-pack, never hand-edit`
+        );
       if (manifest) {
         const want = entryFromManifest(manifest);
         for (const [k, v] of Object.entries(want)) {
