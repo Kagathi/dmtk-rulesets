@@ -1,4 +1,34 @@
 {
   "formatVersion": 1,
-  "entries": []
+  "entries": [
+    {
+      "id": "realm-of-vale-starter",
+      "name": "The Realm of Vale — Starter Edition",
+      "summary": "A starter world to play games in or use as a template to create your own.",
+      "description": "It's the template version of the Realm of Vale. Slimmed down world designed to show a new DM how a world can be set up.",
+      "version": "1.0.0",
+      "genre": "fantasy",
+      "flavor": "High magic world",
+      "author": "Kagathi",
+      "license": {
+        "id": "CC-BY-4.0"
+      },
+      "minAppVersion": "1.1.0",
+      "contents": {
+        "npcs": 7,
+        "notes": 50,
+        "monsters": 0,
+        "media": 2,
+        "items": 0,
+        "maps": 0
+      },
+      "sizeBytes": 101609,
+      "contentFor": [],
+      "calendars": [],
+      "dmtk_official": true,
+      "file": "worlds/realm-of-vale-starter/realm-of-vale-starter-1.0.0.dmtkworld",
+      "changelogExcerpt": "The first edition: a gazetteer of the realm.",
+      "updatedAt": 1796812290481
+    }
+  ]
 }
