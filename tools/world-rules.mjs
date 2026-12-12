@@ -115,3 +115,70 @@ export function entryFromManifest(manifest) {
     ...(manifest.contentNotes ? { contentNotes: manifest.contentNotes } : {}),
   };
 }
+
+/** The tables a world update matches row by row — the app's `TABLES` in `worldUpdate.ts`. */
+const MATCHED_TABLES = [
+  'media.json',
+  'notes.json',
+  'npcs.json',
+  'monsters.json',
+  'items.json',
+  'hotspots.json',
+  'shop-items.json',
+  'rumors.json',
+];
+
+/** Every row id a world file holds, as `<table>:<id>`. */
+export function rowIdsOf(bytes) {
+  const files = unzipSync(bytes);
+  const ids = new Set();
+  for (const name of MATCHED_TABLES) {
+    if (!files[name]) continue;
+    let rows;
+    try {
+      rows = JSON.parse(strFromU8(files[name]));
+    } catch {
+      continue;
+    }
+    for (const r of Array.isArray(rows) ? rows : []) if (r?.id != null) ids.add(`${name}:${r.id}`);
+  }
+  return ids;
+}
+
+/**
+ * WHETHER A NEW VERSION IS THE SAME WORLD'S (app 1.1.0 — the v1.1.0 review's R11). The app updates
+ * a DM's copy by matching rows on the author's ids across versions. A version exported from a
+ * restored backup, another machine or a library-installed copy mints fresh ids, so every DM would
+ * see everything removed and everything new, and an update would duplicate the world. Two versions
+ * that both hold rows must share at least one id — the app's own `versionsShareRows`, here.
+ */
+export function sharesRowIds(previousBytes, nextBytes) {
+  const before = rowIdsOf(previousBytes);
+  const after = rowIdsOf(nextBytes);
+  if (before.size === 0 || after.size === 0) return true;
+  for (const id of after) if (before.has(id)) return true;
+  return false;
+}
+
+/** x.y.z compared as numbers. */
+export function compareVersions(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+  return 0;
+}
+
+/** The newest version of `id` published before `version`, from an index's entries, or null. */
+export function previousEntry(entries, id, version) {
+  return (
+    entries
+      .filter((e) => e.id === id && compareVersions(e.version, version) < 0)
+      .sort((x, y) => compareVersions(y.version, x.version))[0] ?? null
+  );
+}
+
+export const FRESH_START_HINT =
+  'it shares no pages with the version before it, so every DM updating would get a second copy ' +
+  'of the world inside theirs. Export the new version from the SAME world you exported the last ' +
+  'one from (not a restored backup or another machine). If starting afresh is deliberate, pack ' +
+  'it with --fresh-start: DMs will be offered it as a separate world instead of an update.';

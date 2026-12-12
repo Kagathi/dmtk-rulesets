@@ -18,6 +18,8 @@
  *     package's `name`, say) says so in its `minAppVersion` (those schemas are strict: an older
  *     app refuses the WHOLE package);
  *   - a world entry in `worlds.json` carries `fileBytes`, and it is its file's real length;
+ *   - a world's new version shares row ids with the version before it, unless its entry says
+ *     `freshStart` (the app updates a DM's copy by those ids — the app's v1.1.0 review, R11);
  *   - a CHANGELOG.md section exists for the version.
  *
  * The DEEP schema validation (formulas compile, refs resolve, no cycles) is the
@@ -33,9 +35,12 @@ import {
   WORLD_FILE_RE,
   PERSONAL_USE_ID,
   WORLD_GENRES,
+  FRESH_START_HINT,
   entryFromManifest,
   imageType,
+  previousEntry,
   readWorldFile,
+  sharesRowIds,
 } from './world-rules.mjs';
 
 const ROOT = process.argv[2] ?? process.cwd();
@@ -395,6 +400,15 @@ if (existsSync(worldsPath)) {
         else if (imageType(new Uint8Array(readFileSync(beside))) !== 'webp')
           fail(`${key} cover must be WebP`);
         if (!entry.coverCredit) fail(`${key} has a cover but no coverCredit`);
+      }
+      // The same world as the version before it, unless packed as a deliberate fresh start (R11).
+      const prev = previousEntry(worlds.entries, entry.id, entry.version);
+      if (prev && entry.freshStart !== true) {
+        const prevAbs = join(ROOT, prev.file ?? '');
+        if (prev.file && existsSync(prevAbs)) {
+          if (!sharesRowIds(new Uint8Array(readFileSync(prevAbs)), fileData))
+            fail(`${key} ${FRESH_START_HINT}`);
+        } else fail(`${key} can't be compared with ${prev.version}: its file isn't here`);
       }
       const changelog = join(dirname(abs), 'CHANGELOG.md');
       if (

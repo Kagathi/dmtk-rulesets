@@ -4,7 +4,7 @@
  *
  *   node tools/pack-world.mjs <exported.dmtkworld> --id the-vale --version 1.0.0
  *        [--official] [--cover cover.webp --cover-credit "Kagathi"]
- *        [--changelog "The first edition: Eastdale and its districts…"]
+ *        [--changelog "The first edition: Eastdale and its districts…"] [--fresh-start]
  *
  *   node tools/pack-world.mjs --backfill-file-bytes
  *
@@ -18,6 +18,12 @@
  *      the file it has just copied (the manifest can't hold it: it sits inside the file it would
  *      measure);
  *   4. adds the version's section to `worlds/<id>/CHANGELOG.md`.
+ *
+ * A NEW VERSION MUST BE THE SAME WORLD (the app's v1.1.0 review, R11): it must share row ids with
+ * the version published before it, because a DM's update matches rows by those ids. One exported
+ * from a restored backup or another machine shares none and is refused, saying why. `--fresh-start`
+ * is the deliberate exception: the entry records `freshStart: true`, the validator accepts it, and
+ * the app offers that version as a separate world rather than an update.
  *
  * `--backfill-file-bytes` (app 1.1.0 — starter-world.md, "The size on the card is the DOWNLOAD's")
  * gives every entry published before `fileBytes` existed its download size, read from its file on
@@ -37,7 +43,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { entryFromManifest, imageType, readWorldFile, worldFilePath } from './world-rules.mjs';
+import {
+  FRESH_START_HINT,
+  entryFromManifest,
+  imageType,
+  previousEntry,
+  readWorldFile,
+  sharesRowIds,
+  worldFilePath,
+} from './world-rules.mjs';
 
 const args = process.argv.slice(2);
 const flag = (name) => {
@@ -125,6 +139,19 @@ const index = existsSync(indexPath)
   ? JSON.parse(readFileSync(indexPath, 'utf8'))
   : { formatVersion: 1, entries: [] };
 
+// The same world as the version before it, or a deliberate fresh start (R11).
+const prev = previousEntry(index.entries, id, version);
+const freshStart = has('fresh-start');
+if (prev && !freshStart) {
+  const prevAbs = join(ROOT, prev.file ?? '');
+  if (!prev.file || !existsSync(prevAbs))
+    die(
+      `can't compare with ${id} ${prev.version}: its file isn't here (${prev.file ?? 'no file'})`
+    );
+  if (!sharesRowIds(new Uint8Array(readFileSync(prevAbs)), bytes))
+    die(`${src} can't be published as ${id} ${version}: ${FRESH_START_HINT}`);
+}
+
 mkdirSync(dirname(dest), { recursive: true });
 copyFileSync(src, dest);
 if (coverRel) copyFileSync(cover, join(ROOT, coverRel));
@@ -138,6 +165,7 @@ const entry = withFileBytes(
     file: rel,
     ...(coverRel ? { hasCover: true, coverCredit: flag('cover-credit') } : {}),
     changelogExcerpt: flag('changelog') ?? '',
+    ...(prev && freshStart ? { freshStart: true } : {}),
     updatedAt: Date.now(),
   },
   statSync(dest).size // the download, measured from the file now at its address
