@@ -363,6 +363,8 @@ if (existsSync(worldsPath)) {
               ? `${key} is missing "fileBytes" (the download size) — run node tools/pack-world.mjs --backfill-file-bytes`
               : `${key} is missing "${field}"`
           );
+      if (entry.license?.id === PERSONAL_USE_ID)
+        fail(`${key} is marked Personal use — it can't be published`);
       if (entry.genre && !WORLD_GENRES.includes(entry.genre))
         fail(`${key} genre "${entry.genre}" isn't one of: ${WORLD_GENRES.join(', ')}`);
       const m = WORLD_FILE_RE.exec(entry.file ?? '');

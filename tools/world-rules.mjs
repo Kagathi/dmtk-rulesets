@@ -88,6 +88,10 @@ export function readWorldFile(bytes) {
   if (manifest) {
     if (!manifest.license?.id)
       problems.push('declares no license — set one on World settings and export again');
+    // The world ITSELF marked Personal use (the app's v1.1.0 review, P2): its rows were checked,
+    // its own license wasn't.
+    else if (manifest.license.id === PERSONAL_USE_ID)
+      problems.push("is marked Personal use — it can't be published");
     if (manifest.genre && !WORLD_GENRES.includes(manifest.genre))
       problems.push(`genre "${manifest.genre}" isn't one of: ${WORLD_GENRES.join(', ')}`);
   }
